@@ -14,11 +14,18 @@ module Data.Time.ISO8601.Duration (
   , DurHour          (..)
   , DurMinute        (..)
   , DurSecond        (..)
+  , Sign             (..)
+  , SignedDuration   (..)
   , parseDuration
   , duration
   , formatDuration
   , formatDurationB
   , addDuration
+  , parseSignedDuration
+  , signedDuration
+  , formatSignedDuration
+  , formatSignedDurationB
+  , addSignedDuration
 ) where
 
 import           Control.Applicative
@@ -167,3 +174,84 @@ addDurationTime = addUTCTime . durTimeToNDT
 
 addDurationWeek :: DurWeek -> UTCTime -> UTCTime
 addDurationWeek (DurWeek w) = addDurDay (DurDay (w*7))
+
+
+-- | Sign of a 'SignedDuration'. XML Schema 'xs:duration' (and
+-- ISO 8601-2:2019) admit a leading @-@ to express a backward offset.
+data Sign = Pos | Neg deriving (Eq, Ord, Show)
+
+-- | A 'Duration' with an optional leading sign, matching the lexical
+-- space of XML Schema @xs:duration@.
+data SignedDuration = SignedDuration Sign Duration
+  deriving (Eq, Ord, Show)
+
+signedDuration :: Parser SignedDuration
+signedDuration = SignedDuration <$> sign <*> duration
+  where
+    sign = (Neg <$ char '-') <|> pure Pos
+
+parseSignedDuration :: ByteString -> Either String SignedDuration
+parseSignedDuration = parseOnly (signedDuration <* endOfInput)
+
+formatSignedDuration :: SignedDuration -> ByteString
+formatSignedDuration = runBuilder . formatSignedDurationB
+
+formatSignedDurationB :: SignedDuration -> Builder
+formatSignedDurationB (SignedDuration s d) = signB s <> formatDurationB d
+  where
+    signB Pos = mempty
+    signB Neg = "-"
+
+-- | Add a signed duration. 'Neg' subtracts each component.
+--
+-- Subtraction walks the AST and applies negative steps directly
+-- (e.g. @addGregorianMonthsRollOver (-n)@), since calendar arithmetic
+-- is not symmetric: adding then subtracting the same month count can
+-- shift end-of-month dates.
+addSignedDuration :: SignedDuration -> UTCTime -> UTCTime
+addSignedDuration (SignedDuration Pos d) = addDuration d
+addSignedDuration (SignedDuration Neg d) = subDuration d
+
+subDuration :: Duration -> UTCTime -> UTCTime
+subDuration (DurationDate s) = subDurationDate s
+subDuration (DurationTime s) = subDurationTime s
+subDuration (DurationWeek s) = subDurationWeek s
+
+subDurationDate :: DurDate -> UTCTime -> UTCTime
+subDurationDate (DurDateDay d dt) =
+  subDurDay d . maybe id subDurationTime dt
+subDurationDate (DurDateMonth m dt) =
+  subDurMonth m . maybe id subDurationTime dt
+subDurationDate (DurDateYear y dt) =
+  subDurYear y . maybe id subDurationTime dt
+
+subDurDay :: DurDay -> UTCTime -> UTCTime
+subDurDay (DurDay s) (UTCTime d dt) = UTCTime (addDays (negate s) d) dt
+
+subDurMonth :: DurMonth -> UTCTime -> UTCTime
+subDurMonth (DurMonth s m) t =
+  let UTCTime d dt = maybe id subDurDay m t
+  in UTCTime (addGregorianMonthsRollOver (negate s) d) dt
+
+subDurYear :: DurYear -> UTCTime -> UTCTime
+subDurYear (DurYear s m) t =
+  let UTCTime d dt = maybe id subDurMonth m t
+  in UTCTime (addGregorianYearsRollOver (negate s) d) dt
+
+subDurationTime :: DurTime -> UTCTime -> UTCTime
+subDurationTime = addUTCTime . negate . durTimeToNDT
+  where
+    durTimeToNDT (DurTimeHour   s) = durHourToNDT   s
+    durTimeToNDT (DurTimeMinute s) = durMinuteToNDT s
+    durTimeToNDT (DurTimeSecond s) = durSecondToNDT s
+
+    durHourToNDT (DurHour s m) =
+      fromIntegral (s * 60 * 60) + maybe 0 durMinuteToNDT m
+
+    durMinuteToNDT (DurMinute s m) =
+      fromIntegral (s * 60) + maybe 0 durSecondToNDT m
+
+    durSecondToNDT (DurSecond s) = fromIntegral s
+
+subDurationWeek :: DurWeek -> UTCTime -> UTCTime
+subDurationWeek (DurWeek w) = subDurDay (DurDay (w*7))
