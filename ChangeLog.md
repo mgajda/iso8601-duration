@@ -1,5 +1,17 @@
 # Revision history for iso8601-duration
 
+## 0.2.0.0  -- 2026-04-27
+
+* **Breaking:** `DurSecond`'s payload changes from `Integer` to
+  `Data.Fixed.Pico` to support the decimal-fraction seconds required
+  by XML Schema `xs:duration` (e.g. `PT1.5S`, `PT0.001S`).
+  Migration: existing call sites that pattern-match `DurSecond n`
+  now bind `n :: Pico`; integer literals continue to work via `Num`.
+  The parser rejects fractional precision finer than picoseconds
+  (sub-10⁻¹² s) rather than truncating silently. The formatter strips
+  trailing zeros, so `PT1S` and `PT1.5S` round-trip without spurious
+  decimals.
+
 ## 0.1.3.0  -- 2026-04-27
 
 * Add `SignedDuration`, `Sign`, `signedDuration`, `parseSignedDuration`,

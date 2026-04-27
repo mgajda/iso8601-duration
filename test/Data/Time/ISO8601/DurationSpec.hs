@@ -28,6 +28,32 @@ spec = do
       tryExample "P3Y6M4DT12H30M5S"
       tryExample "P6M4D"
 
+  describe "fractional seconds" $ do
+    it "parses PT1.5S" $
+      parseDuration "PT1.5S" `shouldBe`
+        Right (DurationTime (DurTimeSecond (DurSecond 1.5)))
+    it "parses PT0.001S" $
+      parseDuration "PT0.001S" `shouldBe`
+        Right (DurationTime (DurTimeSecond (DurSecond 0.001)))
+    it "parses PT0.000000000001S (1 picosecond)" $
+      parseDuration "PT0.000000000001S" `shouldBe`
+        Right (DurationTime (DurTimeSecond (DurSecond 0.000000000001)))
+    it "rejects sub-picosecond precision (femtoseconds)" $
+      parseDuration "PT0.0000000000001S" `shouldSatisfy` isLeft
+    it "rejects leading dot PT.5S" $
+      parseDuration "PT.5S" `shouldSatisfy` isLeft
+    it "rejects exponential PT1e2S" $
+      parseDuration "PT1e2S" `shouldSatisfy` isLeft
+    it "formats PT1S without spurious decimal" $
+      formatDuration (DurationTime (DurTimeSecond (DurSecond 1)))
+        `shouldBe` "PT1S"
+    it "formats PT1.5S round-trip" $
+      formatDuration (DurationTime (DurTimeSecond (DurSecond 1.5)))
+        `shouldBe` "PT1.5S"
+    it "strips trailing zeros (PT1.500S -> PT1.5S)" $
+      fmap formatDuration (parseDuration "PT1.500S")
+        `shouldBe` Right "PT1.5S"
+
   describe "addDuration" $ do
     itAddsDuration "P6D" (datetime 2016 11 22 13 14 0) (datetime 2016 11 28 13 14 0)
     itAddsDuration "P6DT5H4M" (datetime 2016 11 22 13 14 0) (datetime 2016 11 28 18 18 0)

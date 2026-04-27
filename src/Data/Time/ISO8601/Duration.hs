@@ -29,16 +29,18 @@ module Data.Time.ISO8601.Duration (
 ) where
 
 import           Control.Applicative
+import qualified Data.ByteString.Char8 as BS8
 import           Data.Attoparsec.ByteString.Char8
 import           Data.ByteString (ByteString)
 import           Data.ByteString.Builder (Builder, toLazyByteString)
 import qualified Data.ByteString.Lazy as LBS
+import           Data.Fixed (Fixed (..), Pico)
 import           Data.String (IsString, fromString)
 import           Data.Time hiding (formatTime)
 
 
 
-newtype DurSecond = DurSecond Integer                  deriving (Eq, Ord, Show)
+newtype DurSecond = DurSecond Pico                     deriving (Eq, Ord, Show)
 data DurMinute = DurMinute Integer (Maybe DurSecond)   deriving (Eq, Ord, Show)
 data DurHour   = DurHour   Integer (Maybe DurMinute)   deriving (Eq, Ord, Show)
 data DurTime   = DurTimeHour   DurHour
@@ -68,7 +70,28 @@ durYear   :: Parser DurYear
 durDate   :: Parser DurDate
 duration  :: Parser Duration
 
-durSecond = DurSecond <$> (decimal <* char 'S')
+durSecond = DurSecond <$> (picoSeconds <* char 'S')
+  where
+    -- Strict XSD-style decimal: digits, optional '.' digits. No
+    -- leading '.', no exponent. Reject (rather than truncate) more
+    -- than 12 fractional digits — Pico cannot represent finer than
+    -- 10^-12 s, so accepting them would silently lose information.
+    picoSeconds :: Parser Pico
+    picoSeconds = do
+      whole <- decimal :: Parser Integer
+      frac  <- option 0 (char '.' *> fractionalDigits)
+      pure (MkFixed (whole * 1000000000000 + frac))
+    fractionalDigits :: Parser Integer
+    fractionalDigits = do
+      ds <- takeWhile1 isDigit
+      let n = BS8.length ds
+      if n > 12
+        then fail "DurSecond: fractional part exceeds picosecond precision"
+        else
+          let pad = BS8.append ds (BS8.replicate (12 - n) '0')
+          in case BS8.readInteger pad of
+               Just (i, rest) | BS8.null rest -> pure i
+               _ -> fail "DurSecond: invalid fractional digits"
 durMinute = DurMinute <$> (decimal <* char 'M') <*> optional durSecond
 durHour   = DurHour   <$> (decimal <* char 'H') <*> optional durMinute
 durTime   = char 'T' *> ((DurTimeHour <$> durHour) <|>
@@ -100,7 +123,7 @@ formatDurationB dur = "P" <> case dur of
   DurationTime time -> formatTime time
   DurationWeek week -> formatWeek week
   where
-    formatSecond (DurSecond second)          = show' second <> "S"
+    formatSecond (DurSecond (MkFixed pico))  = formatPico pico <> "S"
     formatMinute (DurMinute minute mbSecond) =
       show' minute <> "M" <> maybe "" formatSecond mbSecond
     formatHour   (DurHour   hour   mbMinute) =
@@ -125,6 +148,21 @@ runBuilder = LBS.toStrict . toLazyByteString
 
 show' :: (Show a, IsString b) => a -> b
 show' = fromString . show
+
+-- | Render an integer count of picoseconds as @WHOLE@ or
+-- @WHOLE.FRAC@, with trailing zeros stripped from the fraction.
+-- @0.5s@ becomes @"0.5"@, @1s@ becomes @"1"@.
+formatPico :: Integer -> Builder
+formatPico p
+  | frac == 0 = show' whole
+  | otherwise = show' whole <> "." <> fromString (stripTrailingZeros padded)
+  where
+    (whole, frac) = p `divMod` 1000000000000
+    padded        = pad12 (show frac)
+    pad12 s       = replicate (12 - length s) '0' ++ s
+    stripTrailingZeros s = case dropWhile (== '0') (reverse s) of
+                             [] -> "0"  -- unreachable: frac /= 0
+                             rs -> reverse rs
 
 
 
@@ -170,7 +208,7 @@ addDurationTime = addUTCTime . durTimeToNDT
     durMinuteToNDT (DurMinute s m) =
       fromIntegral (s * 60) + maybe 0 durSecondToNDT m
 
-    durSecondToNDT (DurSecond s) = fromIntegral s
+    durSecondToNDT (DurSecond s) = realToFrac s
 
 addDurationWeek :: DurWeek -> UTCTime -> UTCTime
 addDurationWeek (DurWeek w) = addDurDay (DurDay (w*7))
@@ -251,7 +289,7 @@ subDurationTime = addUTCTime . negate . durTimeToNDT
     durMinuteToNDT (DurMinute s m) =
       fromIntegral (s * 60) + maybe 0 durSecondToNDT m
 
-    durSecondToNDT (DurSecond s) = fromIntegral s
+    durSecondToNDT (DurSecond s) = realToFrac s
 
 subDurationWeek :: DurWeek -> UTCTime -> UTCTime
 subDurationWeek (DurWeek w) = subDurDay (DurDay (w*7))
